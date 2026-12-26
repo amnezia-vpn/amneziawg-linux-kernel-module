@@ -38,13 +38,17 @@ static inline __le32 awg_decoded_type(u8 data[4], u8 hash[4]) {
 }
 
 static inline size_t awg_determine_type_and_padding(struct sk_buff *skb,
-	struct wg_device *wg, u8 hash[4], u16 *res_padding, u32 *res_type)
+	struct wg_device *wg, u8 hash[4], u16 *res_padding, u32 *res_type,
+	unsigned int *res_trailer)
 {
 	void *ptr;
 	unsigned int expected_len;
+	u32 type;
 	u8 buf[4];
 	u16 padding;
-	bool random_trailers = wg->random_trailers;
+	u8 random_trailers = wg->random_trailers;
+
+	*res_trailer = 0;
 
 	padding = wg->init_padding;
 	expected_len = padding + sizeof(struct message_handshake_initiation);
@@ -82,12 +86,16 @@ static inline size_t awg_determine_type_and_padding(struct sk_buff *skb,
 	padding = wg->transport_padding;
 	expected_len = padding + MESSAGE_MINIMUM_LENGTH;
 	if (skb->len >= expected_len &&
-		(ptr = skb_header_pointer(skb, padding, sizeof(buf), buf)) != NULL &&
-		u32_range_contains(wg->transport_header,
-			le32_to_cpu(awg_decoded_type(ptr, hash)))) {
-		*res_padding = padding;
-		*res_type = MESSAGE_DATA;
-		return sizeof(struct message_data);
+		(ptr = skb_header_pointer(skb, padding, sizeof(buf), buf)) != NULL) {
+		type = le32_to_cpu(awg_decoded_type(ptr, hash));
+		if (random_trailers == RANDOM_TRAILERS_ALL)
+			*res_trailer = (type - u32_range_lo(wg->transport_header)) % DATA_TRAILER_BLOCK;
+		if (u32_range_contains(wg->transport_header, type) &&
+			skb->len - expected_len >= *res_trailer) {
+			*res_padding = padding;
+			*res_type = MESSAGE_DATA;
+			return sizeof(struct message_data);
+		}
 	}
 
 	net_dbg_skb_ratelimited("%s: Unknown message from %pISpfsc encountered, packet dropped\n",
@@ -101,6 +109,7 @@ static int prepare_skb_header(struct sk_buff *skb, struct wg_device *wg)
 {
 	struct chacha_state state;
 	size_t data_offset, data_len, header_len;
+	unsigned int trailer;
 	struct udphdr *udp;
 	u8 buf[HEADER_PROTECTION_NONCE_SIZE], *ptr, hash[4] = {0};
 	u32 type;
@@ -150,11 +159,12 @@ static int prepare_skb_header(struct sk_buff *skb, struct wg_device *wg)
 		}
 	}
 
-	header_len = awg_determine_type_and_padding(skb, wg, hash, &padding, &type);
+	header_len = awg_determine_type_and_padding(skb, wg, hash, &padding, &type, &trailer);
 	if (unlikely(!header_len))
 		return -EINVAL;
 
-	if (type != MESSAGE_DATA && unlikely(pskb_trim(skb, padding + header_len)))
+	if (unlikely(pskb_trim(skb, type == MESSAGE_DATA
+			? skb->len - trailer : padding + header_len)))
 		return -EINVAL;
 
 	PACKET_CB(skb)->type = type;

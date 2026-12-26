@@ -34,6 +34,12 @@ static inline u32 u32_range_pick_one(u32_range_t range) {
     return get_random_u32_inclusive(u32_range_lo(range), u32_range_hi(range));
 }
 
+static inline u32 u32_range_pick_block(u32_range_t range, u32 block) {
+    u32 last = (u32_range_hi(range) - u32_range_lo(range)) / block;
+
+    return u32_range_lo(range) + get_random_u32_inclusive(0, last) * block;
+}
+
 typedef u32 u16_range_t;
 
 static inline void u16_range_init(u16_range_t *range, u16 lo, u16 hi) {
