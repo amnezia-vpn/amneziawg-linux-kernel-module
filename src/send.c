@@ -289,7 +289,9 @@ static bool encrypt_packet(struct sk_buff *skb, struct noise_keypair *keypair
 	skb_set_inner_network_header(skb, 0);
 	header = (struct message_data *)skb_push(skb, sizeof(*header));
 	header->header.type = cpu_to_le32(
-		u32_range_pick_one(peer->device->transport_header));
+		peer->device->random_trailers == RANDOM_TRAILERS_ALL
+			? u32_range_pick_block(peer->device->transport_header, DATA_TRAILER_BLOCK)
+			: u32_range_pick_one(peer->device->transport_header));
 	header->key_idx = keypair->remote_index;
 	header->counter = cpu_to_le64(PACKET_CB(skb)->nonce);
 	pskb_put(skb, trailer, trailer_len);

@@ -999,8 +999,18 @@ static int wg_set_device(struct sk_buff *skb, struct genl_info *info)
 	if (info->attrs[WGDEVICE_A_MAX_HANDSHAKE_ATTEMPTS])
 		wg->max_handshake_attempts = nla_get_u32(info->attrs[WGDEVICE_A_MAX_HANDSHAKE_ATTEMPTS]);
 
-	if (info->attrs[WGDEVICE_A_RANDOM_TRAILERS])
-		wg->random_trailers = nla_get_u8(info->attrs[WGDEVICE_A_RANDOM_TRAILERS]);
+	if (info->attrs[WGDEVICE_A_RANDOM_TRAILERS]) {
+		u8 mode = nla_get_u8(info->attrs[WGDEVICE_A_RANDOM_TRAILERS]);
+
+		if (mode > RANDOM_TRAILERS_ALL ||
+			(mode == RANDOM_TRAILERS_ALL && !has_protection)) {
+			net_dbg_ratelimited("%s: random trailers on data packets need headerProtection\n",
+				wg->dev->name);
+			ret = -EINVAL;
+			goto out;
+		}
+		wg->random_trailers = mode;
+	}
 
 	if (info->attrs[WGDEVICE_A_DISABLE_COOKIES])
 		wg->disable_cookies = nla_get_u8(info->attrs[WGDEVICE_A_DISABLE_COOKIES]);

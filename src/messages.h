@@ -51,7 +51,14 @@ enum limits {
 	MAX_QUEUED_INCOMING_HANDSHAKES = 4096, /* TODO: replace this with DQL */
 	MAX_STAGED_PACKETS = 128,
 	MAX_QUEUED_PACKETS = 1024, /* TODO: replace this with DQL */
-	DEFAULT_UDP_WINDOW = 500
+	DEFAULT_UDP_WINDOW = 500,
+	DATA_TRAILER_BLOCK = 2048
+};
+
+enum random_trailers_mode {
+	RANDOM_TRAILERS_OFF,
+	RANDOM_TRAILERS_HANDSHAKES,
+	RANDOM_TRAILERS_ALL
 };
 
 enum message_type {
