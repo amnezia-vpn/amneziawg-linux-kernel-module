@@ -8,6 +8,8 @@
 #include <linux/random.h>
 #include <linux/ktime.h>
 
+#define JP_MAX_PACKET_SIZE 65535
+
 static int parse_b_tag(char* val, struct list_head* head) {
     int err;
     int i;
@@ -109,7 +111,7 @@ static int parse_r_tag(char* val, struct list_head* head) {
     struct jp_tag* tag;
     int len;
 
-    if (!val || 0 > kstrtoint(val, 10, &len))
+    if (!val || 0 > kstrtoint(val, 10, &len) || len < 0)
         return -EINVAL;
 
     tag = kzalloc(sizeof(*tag), GFP_KERNEL);
@@ -140,7 +142,7 @@ static int parse_rc_tag(char* val, struct list_head* head) {
     struct jp_tag* tag;
     int len;
 
-    if (!val || 0 > kstrtoint(val, 10, &len))
+    if (!val || 0 > kstrtoint(val, 10, &len) || len < 0)
         return -EINVAL;
 
     tag = kzalloc(sizeof(*tag), GFP_KERNEL);
@@ -167,7 +169,7 @@ static int parse_rd_tag(char* val, struct list_head* head) {
     struct jp_tag* tag;
     int len;
 
-    if (!val || 0 > kstrtoint(val, 10, &len))
+    if (!val || 0 > kstrtoint(val, 10, &len) || len < 0)
         return -EINVAL;
 
     tag = kzalloc(sizeof(*tag), GFP_KERNEL);
@@ -247,13 +249,16 @@ void jp_spec_free(struct jp_spec *spec) {
     spec->mods_size = 0;
 }
 
-int jp_spec_setup(struct jp_spec *spec) {
+int jp_spec_setup(struct jp_spec *spec, const char* str) {
     int err = 0;
     int pkt_size, mods_size;
     struct jp_tag *tag, *tmp;
     struct jp_modifier *mod;
-    char* buf;
+    char* buf, *desc;
     LIST_HEAD(head);
+
+    if (str == NULL)
+        return 0;
 
     mutex_lock(&spec->lock);
 
@@ -264,12 +269,13 @@ int jp_spec_setup(struct jp_spec *spec) {
     spec->pkt_size = 0;
     spec->mods_size = 0;
 
-    if (spec->desc == NULL) {
-        mutex_unlock(&spec->lock);
-        return 0;
+    desc = kstrdup(str, GFP_KERNEL);
+    if (!desc) {
+        err = -ENOMEM;
+        goto error;
     }
 
-    buf = kstrdup(spec->desc, GFP_KERNEL);
+    buf = kstrdup(desc, GFP_KERNEL);
     if (!buf) {
         err = -ENOMEM;
         goto error;
@@ -283,15 +289,15 @@ int jp_spec_setup(struct jp_spec *spec) {
     mods_size = 0;
 
     list_for_each_entry(tag, &head, head) {
+        if (tag->pkt_size < 0 ||
+            tag->pkt_size > JP_MAX_PACKET_SIZE - pkt_size) {
+            err = -EINVAL;
+            goto error;
+        }
         pkt_size += tag->pkt_size;
 
         if (tag->func)
             ++mods_size;
-    }
-
-    if (pkt_size > MESSAGE_MAX_SIZE) {
-        err = -EINVAL;
-        goto error;
     }
 
     spec->pkt = kzalloc(pkt_size, GFP_KERNEL);
@@ -318,14 +324,20 @@ int jp_spec_setup(struct jp_spec *spec) {
         spec->pkt_size += tag->pkt_size;
     }
 
+    kfree(spec->desc);
+    spec->desc = desc;
+
 error:
+    mutex_unlock(&spec->lock);
     list_for_each_entry_safe(tag, tmp, &head, head) {
         jp_tag_free(tag);
         list_del(&tag->head);
         kfree(tag);
     }
+
     kfree(buf);
-    mutex_unlock(&spec->lock);
+    if (err)
+        kfree(desc);
     return err;
 }
 
