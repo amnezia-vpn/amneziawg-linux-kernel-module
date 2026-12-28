@@ -33,6 +33,8 @@
  *        0: NLA_NESTED
  *            WGPEER_A_PUBLIC_KEY: NLA_EXACT_LEN, len WG_KEY_LEN
  *            WGPEER_A_PRESHARED_KEY: NLA_EXACT_LEN, len WG_KEY_LEN
+ *            WGPEER_A_RELAY_KEY: NLA_EXACT_LEN, len WG_KEY_LEN, if nonzero
+ *            WGPEER_A_RELAY_PATH: NLA_BINARY, 1..WG_RELAY_PATH_MAX bytes, if set
  *            WGPEER_A_ENDPOINT: NLA_MIN_LEN(struct sockaddr), struct sockaddr_in or struct sockaddr_in6
  *            WGPEER_A_PERSISTENT_KEEPALIVE_INTERVAL: NLA_U16
  *            WGPEER_A_LAST_HANDSHAKE_TIME: NLA_EXACT_LEN, struct __kernel_timespec
@@ -94,6 +96,8 @@
  *                            the list below and/or WGPEER_F_UPDATE_ONLY if the
  *                            peer should only be set if it already exists.
  *            WGPEER_A_PRESHARED_KEY: len WG_KEY_LEN, all zeros to remove
+ *            WGPEER_A_RELAY_KEY: len WG_KEY_LEN, all zeros to remove
+ *            WGPEER_A_RELAY_PATH: up to WG_RELAY_PATH_MAX bytes, empty to remove
  *            WGPEER_A_ENDPOINT: struct sockaddr_in or struct sockaddr_in6
  *            WGPEER_A_PERSISTENT_KEEPALIVE_INTERVAL: NLA_U16, 0 to disable
  *            WGPEER_A_ALLOWEDIPS: NLA_NESTED
@@ -158,9 +162,11 @@
 #define _WG_UAPI_WIREGUARD_H
 
 #define WG_GENL_NAME "amneziawg"
-#define WG_GENL_VERSION 3
+#define WG_GENL_VERSION 4
+#define WG_GENL_VERSION_RELAY 4
 
 #define WG_KEY_LEN 32
+#define WG_RELAY_PATH_MAX 64
 
 #define WG_MULTICAST_GROUP_AUTH "auth"
 
@@ -237,6 +243,8 @@ enum wgpeer_attribute {
 	WGPEER_A_ALLOWEDIPS,
 	WGPEER_A_PROTOCOL_VERSION,
 	WGPEER_A_ADVANCED_SECURITY,
+	WGPEER_A_RELAY_KEY,
+	WGPEER_A_RELAY_PATH,
 	__WGPEER_A_LAST
 };
 #define WGPEER_A_MAX (__WGPEER_A_LAST - 1)

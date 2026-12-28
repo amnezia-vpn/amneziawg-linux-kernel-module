@@ -11,6 +11,7 @@
 #include "noise.h"
 #include "cookie.h"
 #include "type.h"
+#include "uapi/wireguard.h"
 
 #include <linux/types.h>
 #include <linux/netfilter.h>
@@ -36,6 +37,13 @@ struct endpoint {
 	};
 };
 
+struct awg_relay {
+	u8 key[WG_KEY_LEN];
+	u8 path[WG_RELAY_PATH_MAX];
+	u8 path_len;
+	bool has_key;
+};
+
 struct wg_peer {
 	struct wg_device *device;
 	struct prev_queue tx_queue, rx_queue;
@@ -49,6 +57,7 @@ struct wg_peer {
 	struct dst_cache endpoint_cache;
 	rwlock_t endpoint_lock;
 	struct noise_handshake handshake;
+	struct awg_relay relay; /* Protected by handshake.lock. */
 	atomic64_t last_sent_handshake;
 	struct work_struct transmit_handshake_work, clear_peer_work, transmit_packet_work;
 	struct cookie latest_cookie;

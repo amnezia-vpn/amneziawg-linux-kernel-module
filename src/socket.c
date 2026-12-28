@@ -186,21 +186,52 @@ int wg_socket_send_skb_to_peer(struct wg_peer *peer, struct sk_buff *skb, u8 ds)
 	return ret;
 }
 
+static void seal_relay_path(struct sk_buff *skb, const struct awg_relay *relay)
+{
+	struct chacha_state state;
+	u32 key[CHACHA_KEY_WORDS];
+	u8 iv[CHACHA_IV_SIZE] = { 0 };
+	unsigned int i;
+
+	/* Use the first 12 bytes as transmitted, including any S1 padding. */
+	memcpy(iv + 4, skb->data, HEADER_PROTECTION_NONCE_SIZE);
+	for (i = 0; i < ARRAY_SIZE(key); ++i)
+		key[i] = get_unaligned_le32(relay->key + i * sizeof(u32));
+	chacha_init(&state, key, iv);
+	chacha20_crypt(&state, skb_put(skb, relay->path_len), relay->path,
+		       relay->path_len);
+	memzero_explicit(&state, sizeof(state));
+	memzero_explicit(key, sizeof(key));
+}
+
 int wg_socket_send_buffer_to_peer(struct wg_peer *peer, void *buffer,
-				  size_t len, u8 ds, size_t padding, bool trailer)
+				  size_t len, u8 ds, size_t padding,
+				  enum wg_packet_trailer trailer)
 {
 	struct sk_buff *skb;
 	void *crypto = NULL;
-	size_t trailer_len;
+	struct awg_relay relay;
+	size_t trailer_len, relay_len = 0;
 	struct chacha_state state;
 
-	trailer_len = trailer
-		? wg_peer_skb_random_trailer(peer, peer->device, padding + len)
-		: 0;
-	
-	skb = alloc_skb(len + padding + trailer_len + SKB_HEADER_LEN, GFP_ATOMIC);
-	if (unlikely(!skb))
+	if (trailer == WG_TRAILER_INITIATION) {
+		down_read(&peer->handshake.lock);
+		if (peer->relay.has_key && peer->relay.path_len) {
+			relay = peer->relay;
+			relay_len = relay.path_len;
+		}
+		up_read(&peer->handshake.lock);
+	}
+	trailer_len = trailer == WG_TRAILER_NONE ? 0 :
+		wg_peer_skb_random_trailer(peer, peer->device, padding + len + relay_len);
+
+	skb = alloc_skb(len + padding + trailer_len + relay_len + SKB_HEADER_LEN,
+			GFP_ATOMIC);
+	if (unlikely(!skb)) {
+		if (relay_len)
+			memzero_explicit(&relay, sizeof(relay));
 		return -ENOMEM;
+	}
 
 	skb_reserve(skb, SKB_HEADER_LEN);
 	skb_set_inner_network_header(skb, 0);
@@ -218,6 +249,11 @@ int wg_socket_send_buffer_to_peer(struct wg_peer *peer, void *buffer,
 	if (crypto &&
 			awg_header_protection_init(&state, peer->device, crypto))
 		chacha20_crypt(&state, buffer, buffer, len);
+
+	if (relay_len) {
+		seal_relay_path(skb, &relay);
+		memzero_explicit(&relay, sizeof(relay));
+	}
 
 	return wg_socket_send_skb_to_peer(peer, skb, ds);
 }
