@@ -82,7 +82,9 @@ static const struct nla_policy peer_policy[WGPEER_A_MAX + 1] = {
 	[WGPEER_A_TX_BYTES]				= { .type = NLA_U64 },
 	[WGPEER_A_ALLOWEDIPS]				= { .type = NLA_NESTED },
 	[WGPEER_A_PROTOCOL_VERSION]			= { .type = NLA_U32 },
-	[WGPEER_A_ADVANCED_SECURITY]    		= { .type = NLA_FLAG }
+	[WGPEER_A_ADVANCED_SECURITY]		= { .type = NLA_FLAG },
+	[WGPEER_A_RELAY_KEY]			= NLA_POLICY_EXACT_LEN(WG_KEY_LEN),
+	[WGPEER_A_RELAY_PATH]			= { .type = NLA_BINARY, .len = WG_RELAY_PATH_MAX }
 };
 
 static const struct nla_policy allowedip_policy[WGALLOWEDIP_A_MAX + 1] = {
@@ -299,10 +301,9 @@ get_peer(struct wg_peer *peer, struct sk_buff *skb, struct dump_ctx *ctx)
 			return ret;
 	}
 
-	fail = nla_put_u32(skb, WGPEER_A_FLAGS, WGPEER_F_HAS_ADVANCED_SECURITY);
-	if (fail)
-		goto err;
-
+	/* AdvancedSecurity has no per-peer state here. Advertising it would
+	 * add a legacy option to showconf that userspace peers cannot import.
+	 */
 	down_read(&peer->handshake.lock);
 	fail = nla_put(skb, WGPEER_A_PUBLIC_KEY, NOISE_PUBLIC_KEY_LEN,
 		       peer->handshake.remote_static);
@@ -320,6 +321,12 @@ get_peer(struct wg_peer *peer, struct sk_buff *skb, struct dump_ctx *ctx)
 		fail = nla_put(skb, WGPEER_A_PRESHARED_KEY,
 			       NOISE_SYMMETRIC_KEY_LEN,
 			       peer->handshake.preshared_key);
+		if (!fail && peer->relay.has_key)
+			fail = nla_put(skb, WGPEER_A_RELAY_KEY, WG_KEY_LEN,
+				       peer->relay.key);
+		if (!fail && peer->relay.path_len)
+			fail = nla_put(skb, WGPEER_A_RELAY_PATH, peer->relay.path_len,
+				       peer->relay.path);
 		up_read(&peer->handshake.lock);
 		if (fail)
 			goto err;
@@ -615,12 +622,18 @@ static int set_allowedip(struct wg_peer *peer, struct nlattr **attrs)
 
 static int set_peer(struct wg_device *wg, struct nlattr **attrs)
 {
+	struct nlattr *relay_key = attrs[WGPEER_A_RELAY_KEY];
+	struct nlattr *relay_path = attrs[WGPEER_A_RELAY_PATH];
 	u8 *public_key = NULL, *preshared_key = NULL;
 	struct wg_peer *peer = NULL;
 	u32 flags = 0;
 	int ret;
 
 	ret = -EINVAL;
+	/* Older kernels implement NLA_POLICY_EXACT_LEN as a lower bound. */
+	if ((relay_key && nla_len(relay_key) != WG_KEY_LEN) ||
+	    (relay_path && nla_len(relay_path) > WG_RELAY_PATH_MAX))
+		goto out;
 	if (attrs[WGPEER_A_PUBLIC_KEY] &&
 	    nla_len(attrs[WGPEER_A_PUBLIC_KEY]) == NOISE_PUBLIC_KEY_LEN)
 		public_key = nla_data(attrs[WGPEER_A_PUBLIC_KEY]);
@@ -682,10 +695,26 @@ static int set_peer(struct wg_device *wg, struct nlattr **attrs)
 		goto out;
 	}
 
-	if (preshared_key) {
+	/* Publish handshake settings before a new endpoint or allowed IP can
+	 * trigger traffic for this peer.
+	 */
+	if (preshared_key || relay_key || relay_path) {
+		struct awg_relay *relay = &peer->relay;
+
 		down_write(&peer->handshake.lock);
-		memcpy(&peer->handshake.preshared_key, preshared_key,
-		       NOISE_SYMMETRIC_KEY_LEN);
+		if (preshared_key)
+			memcpy(&peer->handshake.preshared_key, preshared_key,
+			       NOISE_SYMMETRIC_KEY_LEN);
+		if (relay_key) {
+			memcpy(relay->key, nla_data(relay_key), WG_KEY_LEN);
+			relay->has_key = crypto_memneq(relay->key, (u8[WG_KEY_LEN]){ 0 },
+						      WG_KEY_LEN);
+		}
+		if (relay_path) {
+			memset(relay->path, 0, sizeof(relay->path));
+			relay->path_len = nla_len(relay_path);
+			memcpy(relay->path, nla_data(relay_path), relay->path_len);
+		}
 		up_write(&peer->handshake.lock);
 	}
 
@@ -740,6 +769,8 @@ static int set_peer(struct wg_device *wg, struct nlattr **attrs)
 
 out:
 	wg_peer_put(peer);
+	if (relay_key)
+		memzero_explicit(nla_data(relay_key), nla_len(relay_key));
 	if (attrs[WGPEER_A_PRESHARED_KEY])
 		memzero_explicit(nla_data(attrs[WGPEER_A_PRESHARED_KEY]),
 				 nla_len(attrs[WGPEER_A_PRESHARED_KEY]));
